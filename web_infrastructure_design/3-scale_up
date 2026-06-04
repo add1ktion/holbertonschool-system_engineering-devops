@@ -1,0 +1,93 @@
+# 3. Scale Up
+
+A fully decoupled, highly available, and horizontally scaled multi-tier web infrastructure designed to host the website `www.foobar.com` with zero Single Points of Failure (SPOFs) at the routing layer and total separation of concerns.
+
+## Whiteboard Architecture (Mermaid Flowchart)
+
+```mermaid
+graph TD
+    User["User Computer (Web Browser)"]
+    DNS["DNS Server"]
+    
+    subgraph VIP["Virtual IP (VIP) shared via Keepalived / VRRP"]
+        HA1["HAProxy 1 (Load Balancer)<br/>Active (Master)"]
+        HA2["HAProxy 2 (Load Balancer)<br/>Passive (Backup)"]
+    end
+    
+    subgraph WebTier["Web Server Tier (Nginx)"]
+        Nginx1["Web Server 1 (Nginx)<br/>Dedicated Server"]
+        Nginx2["Web Server 2 (Nginx)<br/>Dedicated Server"]
+    end
+    
+    subgraph AppTier["Application Server Tier"]
+        App1["Application Server 1<br/>Dedicated Server"]
+        App2["Application Server 2<br/>Dedicated Server"]
+    end
+    
+    subgraph DBTier["Database Tier (MySQL)"]
+        MySQL1[("Database (MySQL Primary)<br/>Dedicated Server")]
+        MySQL2[("Database (MySQL Replica)<br/>Dedicated Server")]
+    end
+    
+    User -->|"1. Resolves www.foobar.com"| DNS
+    DNS -->|"2. Returns Virtual IP (VIP)"| User
+    User -->|"3. HTTP/HTTPS Request"| VIP
+    
+    HA1 -.->|"4. Round Robin Routing"| Nginx1
+    HA1 -.->|"4. Round Robin Routing"| Nginx2
+    
+    Nginx1 -->|"5. Dynamic Proxy"| App1
+    Nginx2 -->|"5. Dynamic Proxy"| App2
+    
+    App1 -->|"6. SQL Read/Write"| MySQL1
+    App2 -->|"6. SQL Read (Offloaded)"| MySQL2
+    
+    MySQL1 -->|"7. Asynchronous Replication"| MySQL2
+```
+
+### Request Lifecycle (Sequence Diagram)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as User Browser
+    participant VIP as Virtual IP (Keepalived)
+    participant LB as HAProxy (Active)
+    participant Web as Nginx (Web Server 1)
+    participant App as App Server 1
+    participant DB as MySQL Primary
+
+    User->>VIP: 1. Sends request to Virtual IP (8.8.8.8)
+    VIP->>LB: 2. Handles traffic on Active HAProxy node
+    LB->>Web: 3. Round-robins HTTP/HTTPS traffic to Web Server 1
+    
+    alt Static Content
+        Web-->>User: Returns static assets directly
+    else Dynamic Content
+        Web->>App: 4. Proxies request to Application Server 1
+        App->>DB: 5. Connects to MySQL Primary database
+        DB-->>App: 6. Returns SQL query results
+        App-->>Web: 7. Sends dynamically rendered response
+        Web-->>User: 8. Delivers final HTML webpage response
+    end
+```
+
+## Infrastructure Specifics
+
+To scale up and eliminate hardware resource contention, we decoupled each layer onto its own dedicated server and added high-availability routing:
+
+### 1. High-Availability Load Balancer Cluster (HAProxy 2)
+*   **Why it is added**: In a single load-balancer setup, HAProxy is a critical Single Point of Failure (SPOF). Adding a second HAProxy node configured in an **Active-Passive High Availability Cluster** (using **Keepalived** and the **VRRP** protocol) guarantees routing resilience.
+*   **How it works**: Both load balancers share a single **Virtual IP (VIP)**. HAProxy 1 is active (Master) and handles all incoming requests. HAProxy 2 is passive (Backup) and continually heartbeats HAProxy 1. If HAProxy 1 crashes or its link fails, HAProxy 2 immediately claims the Virtual IP and resumes routing within milliseconds with zero site downtime.
+
+### 2. Dedicated Web Servers (Nginx 1 & 2)
+*   **Why they are added**: Separating the web server onto dedicated, standalone instances removes the overhead of running databases and heavy backend execution files on the same CPU. Nginx is extremely light and highly optimized for handling:
+    *   SSL/TLS handshake and certificate termination.
+    *   Fast static asset caching and serving directly from memory/disk.
+    *   HTTP header rewrites, security controls, and reverse proxy routing.
+
+### 3. Dedicated Application Servers (App Server 1 & 2)
+*   **Why they are added**: Backend application code (e.g. Node.js, Python WSGI, PHP-FPM) is highly CPU-bound and memory-intensive because it handles complex business logic, session parsing, and rendering. By isolating application runtimes on dedicated servers, heavy backend executions or high user concurrent request loads will never slow down static web serving or crash the database layer.
+
+### 4. Dedicated Database Servers (MySQL Primary & MySQL Replica)
+*   **Why they are added**: Relational databases (MySQL) require intensive disk I/O and rely heavily on RAM cache buffers to run optimized query searches. By separating MySQL onto dedicated servers equipped with high-performance storage (such as NVMe SSDs) and optimized memory, we ensure maximum transactional throughput, eliminate file system resource fighting, and allow independent database scaling.

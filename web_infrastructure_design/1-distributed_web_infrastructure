@@ -1,0 +1,116 @@
+# 1. Distributed Web Infrastructure
+
+A three-server distributed web infrastructure designed to host the website `www.foobar.com`.
+
+## Whiteboard Architecture (Mermaid Flowchart)
+
+```mermaid
+graph TD
+    User["User Computer (Web Browser)"]
+    DNS["DNS Server"]
+    LB["Server 1: Load Balancer (HAProxy)<br/>IP: 8.8.8.8"]
+    
+    subgraph Server2["Server 2 (Web/App - Primary DB)"]
+        Nginx1["Web Server (Nginx)<br/>Port: 80"]
+        App1["Application Server"]
+        Files1["Application Files"]
+        MySQL1[("Database (MySQL Primary)")]
+        
+        Nginx1 --> App1
+        App1 --> Files1
+        App1 --> MySQL1
+    end
+    
+    subgraph Server3["Server 3 (Web/App - Replica DB)"]
+        Nginx2["Web Server (Nginx)<br/>Port: 80"]
+        App2["Application Server"]
+        Files2["Application Files"]
+        MySQL2[("Database (MySQL Replica)")]
+        
+        Nginx2 --> App2
+        App2 --> Files2
+        App2 --> MySQL2
+    end
+    
+    User -->|"1. Resolves www.foobar.com"| DNS
+    DNS -->|"2. Returns Load Balancer IP"| User
+    User -->|"3. HTTP Request"| LB
+    
+    LB -->|"4a. Round Robin"| Nginx1
+    LB -->|"4b. Round Robin"| Nginx2
+    
+    MySQL1 -->|"Asynchronous Replication"| MySQL2
+```
+
+### Request Lifecycle (Sequence Diagram)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as User Browser
+    participant DNS as DNS Server
+    participant LB as Load Balancer (HAProxy)
+    participant Web1 as Server 2 (Primary Web/App)
+    participant Web2 as Server 3 (Replica Web/App)
+    participant DB1 as Primary DB (MySQL)
+    participant DB2 as Replica DB (MySQL)
+
+    User->>DNS: Resolves www.foobar.com?
+    DNS-->>User: Returns Load Balancer IP
+    User->>LB: Sends HTTP request to LB IP (port 80)
+    Note over LB: HAProxy selects server using Round Robin
+
+    alt Routes to Server 2
+        LB->>Web1: Forwards HTTP request
+        alt Read Operation
+            Web1->>DB1: SQL Read Query
+            DB1-->>Web1: Read Results
+        else Write Operation
+            Web1->>DB1: SQL Write Query
+            DB1-->>DB2: Async Binary Log Replication
+            DB1-->>Web1: Acknowledgment
+        end
+        Web1-->>LB: Returns HTTP Response
+    else Routes to Server 3
+        LB->>Web2: Forwards HTTP request
+        alt Read Operation
+            Web2->>DB2: SQL Read Query (Local read)
+            DB2-->>Web2: Read Results
+        else Write Operation
+            Web2->>DB1: SQL Write Query (Must route to Primary)
+            DB1-->>DB2: Async Binary Log Replication
+            DB1-->>Web2: Acknowledgment
+        end
+        Web2-->>LB: Returns HTTP Response
+    end
+
+    LB-->>User: Delivers HTTP Response
+```
+
+## Infrastructure Specifics
+
+*   **Why Every Additional Element is Added**:
+    *   **HAProxy Load Balancer**: Distributes traffic across multiple servers, preventing a single backend server from becoming a bottleneck and allowing load sharing.
+    *   **Second Web/App Server (Server 3)**: Provides server redundancy. If Server 2 goes offline, Server 3 handles all requests, avoiding site downtime.
+    *   **Database Primary-Replica Cluster**: Keeps data synchronized between servers while allowing heavy read operations to be offloaded from the primary node.
+*   **Load Balancer Algorithm**: Configured with **Round Robin**, which routes incoming requests sequentially and dynamically down the list of active backend servers. This provides simple, even, and fair load distribution when servers have similar hardware capabilities.
+*   **Active-Active vs. Active-Passive load balancer setups**:
+    *   **Active-Active Setup (Current Setup)**: Both backend servers actively handle and process incoming traffic simultaneously, maximizing total cluster capacity.
+    *   **Active-Passive Setup**: Only one primary server handles traffic while a standby server remains idle. If the primary fails, the standby takes over. This offers redundancy but no increased performance capacity.
+*   **Database Primary-Replica Cluster Working Principle**:
+    *   The application performs all data modifications (Writes) on the **Primary** node.
+    *   The Primary records changes in its **Binary Log**.
+    *   The **Replica** node continuously reads the Primary's Binary Log, writes it to its **Relay Log**, and executes the transactions locally to keep in sync (typically **asynchronously**).
+*   **Difference Between Primary and Replica regarding the Application**:
+    *   **Primary Node**: The application can perform both **Read** and **Write** operations. It is the single source of truth for database updates.
+    *   **Replica Node**: The application can only perform **Read-Only** queries (SELECT). Heavy read traffic is offloaded to the Replica to reduce resource pressure on the Primary.
+
+## Inherent Infrastructure Issues
+
+*   **Single Points of Failure (SPOFs)**:
+    *   **HAProxy Load Balancer**: We have only one load balancer. If it fails, all client traffic is blocked.
+    *   **Primary Database**: If the Primary database (Server 2 MySQL) fails, the application can no longer process Write operations (e.g. user registrations or purchases).
+*   **Security Vulnerabilities**:
+    *   **No Firewall**: No firewall is configured to block unauthorized connections. All service ports (e.g., MySQL, SSH) are publicly exposed to the internet.
+    *   **No HTTPS**: Communication uses unencrypted HTTP. Data transmitted between the user's browser, the load balancer, and backends can be intercepted in plain text (Man-in-the-Middle attacks).
+*   **No Monitoring**: There are no monitoring or alerting systems configured. If server resources (CPU, RAM, Disk) exhaust or a service crashes, administrators remain unaware until users experience outage.

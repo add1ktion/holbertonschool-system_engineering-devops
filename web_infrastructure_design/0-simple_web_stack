@@ -1,0 +1,74 @@
+# 0. Simple Web Stack
+
+A one-server web infrastructure designed to host a website reachable via `www.foobar.com` (pointing to server IP `8.8.8.8`).
+
+## Whiteboard Architecture (Mermaid Flowchart)
+
+```mermaid
+graph TD
+    User["User Computer (Web Browser)"]
+    DNS["DNS Server"]
+    
+    subgraph Server["Single Server (IP: 8.8.8.8)"]
+        Nginx["Web Server (Nginx)<br/>Port: 80 / 443"]
+        App["Application Server"]
+        Files["Application Files<br/>(Codebase)"]
+        MySQL["Database (MySQL)"]
+        
+        Nginx -->|"Proxy Pass / FastCGI"| App
+        App -->|"Reads Code"| Files
+        App -->|"SQL Queries"| MySQL
+    end
+    
+    User -->|"1. Resolves www.foobar.com"| DNS
+    DNS -->|"2. Returns IP 8.8.8.8"| User
+    User -->|"3. HTTP/HTTPS Request"| Nginx
+```
+
+### Request Lifecycle (Sequence Diagram)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as User Browser
+    participant DNS as DNS Server
+    participant Web as Web Server (Nginx)
+    participant App as Application Server
+    participant Files as Application Files
+    participant DB as Database (MySQL)
+
+    User->>DNS: 1. Resolves www.foobar.com?
+    DNS-->>User: Returns 8.8.8.8 (A record)
+    User->>Web: 2. Sends HTTP GET Request to 8.8.8.8 (port 80)
+    
+    alt Static Content
+        Web->>Files: Reads static file directly
+        Files-->>Web: Returns static content
+    else Dynamic Content
+        Web->>App: Reverse Proxy Request
+        App->>Files: Executes application code
+        App->>DB: SQL Query (Read/Write)
+        DB-->>App: Query Results
+        App-->>Web: Returns generated HTML response
+    end
+
+    Web-->>User: Sends HTTP Response (200 OK)
+```
+
+## Infrastructure Specifics
+
+*   **What is a Server**: A physical computer or virtual machine (VM) optimized to host software, receive incoming network requests, and serve responses to client machines.
+*   **Role of the Domain Name**: A human-readable alias (e.g., `foobar.com`) that maps to a numerical IP address (e.g., `8.8.8.8`), making websites easy for humans to find.
+*   **DNS Record Type of `www` in `www.foobar.com`**:
+    *   **A Record**: Directly maps the subdomain `www.foobar.com` to the IPv4 address `8.8.8.8`.
+    *   **CNAME Record**: Maps `www.foobar.com` to the root domain `foobar.com` (which points to `8.8.8.8`).
+*   **Role of the Web Server (Nginx)**: The primary entry point for network traffic. It parses incoming HTTP/HTTPS requests, handles SSL/TLS termination, serves static assets directly (extremely fast), and reverse proxies dynamic requests to the application server.
+*   **Role of the Application Server**: Executes backend business logic, runs the codebase, connects to the database, and dynamically generates HTML page or API responses.
+*   **Role of the Database (MySQL)**: A Relational Database Management System (RDBMS) that provides structured, persistent, and organized storage for the website's data (e.g. user accounts, dynamic content).
+*   **Communication Protocol**: The server uses **HTTP/HTTPS (Application Layer)** running on top of **TCP/IP (Transport/Internet Layers)** to communicate securely and reliably with the user's computer.
+
+## Inherent Infrastructure Issues
+
+*   **Single Point of Failure (SPOF)**: Since there is only one server hosting all services, any hardware or software failure (e.g., Nginx or MySQL crashing) will instantly take the entire website offline.
+*   **Downtime During Maintenance**: Administrative operations (such as code deployments, restarting Nginx, database migrations, or OS security updates) require temporary service termination, leading to immediate user downtime.
+*   **Inability to Scale**: The infrastructure is limited to the physical resources (CPU, RAM, disk I/O, network bandwidth) of a single machine (vertical scaling limits) and cannot scale horizontally (adding more servers) because components are tightly coupled.

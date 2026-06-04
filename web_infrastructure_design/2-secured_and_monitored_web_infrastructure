@@ -1,0 +1,136 @@
+# 2. Secured and Monitored Web Infrastructure
+
+A three-server distributed web infrastructure that is secured, serves encrypted traffic over HTTPS, and is continuously monitored.
+
+## Whiteboard Architecture (Mermaid Flowchart)
+
+```mermaid
+graph TD
+    User["User Computer (Web Browser)"]
+    DNS["DNS Server"]
+    
+    subgraph Server1["Server 1: Load Balancer (HAProxy)"]
+        FW1["Firewall 1<br/>(Allows HTTP 80, HTTPS 443, SSH 22)"]
+        LB["HAProxy<br/>(SSL Termination)"]
+        Agent1["Monitoring Client<br/>(Data Collector)"]
+        
+        FW1 --> LB
+    end
+    
+    subgraph Server2["Server 2 (Primary Web/App Server)"]
+        FW2["Firewall 2<br/>(Allows HTTP 80 from LB, SSH 22)"]
+        Nginx1["Web Server (Nginx)<br/>Port: 80"]
+        App1["Application Server"]
+        Files1["Application Files"]
+        MySQL1[("Database (MySQL Primary)")]
+        Agent2["Monitoring Client<br/>(Data Collector)"]
+        
+        FW2 --> Nginx1
+        Nginx1 --> App1
+        App1 --> Files1
+        App1 --> MySQL1
+    end
+    
+    subgraph Server3["Server 3 (Replica Web/App Server)"]
+        FW3["Firewall 3<br/>(Allows HTTP 80 from LB, SSH 22)"]
+        Nginx2["Web Server (Nginx)<br/>Port: 80"]
+        App2["Application Server"]
+        Files2["Application Files"]
+        MySQL2[("Database (MySQL Replica)")]
+        Agent3["Monitoring Client<br/>(Data Collector)"]
+        
+        FW3 --> Nginx2
+        Nginx2 --> App2
+        App2 --> Files2
+        App2 --> MySQL2
+    end
+    
+    subgraph CloudService["SaaS / External Monitoring Server (SumoLogic / Datadog)"]
+        Dashboard["Metrics & Logs Dashboard"]
+    end
+    
+    User -->|"1. Resolves www.foobar.com"| DNS
+    DNS -->|"2. Returns Load Balancer IP"| User
+    User -->|"3. HTTPS Request (Port 443)"| FW1
+    
+    LB -->|"4a. Decrypted HTTP (Port 80)"| FW2
+    LB -->|"4b. Decrypted HTTP (Port 80)"| FW3
+    
+    MySQL1 -->|"Asynchronous Replication (Port 3306)"| MySQL2
+    
+    Agent1 -->|"5a. Push Metrics/Logs"| Dashboard
+    Agent2 -->|"5b. Push Metrics/Logs"| Dashboard
+    Agent3 -->|"5c. Push Metrics/Logs"| Dashboard
+```
+
+### Request Lifecycle (Sequence Diagram)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as User Browser
+    participant FW as Firewall 1
+    participant LB as HAProxy (LB)
+    participant FW_App as Firewall 2 (Server 2)
+    participant Web as Nginx (Server 2)
+    participant DB as MySQL Primary
+
+    User->>FW: 1. Initiates HTTPS connection (port 443)
+    Note over FW: Firewall permits traffic on port 443
+    FW->>LB: 2. Forwards packet to HAProxy
+    Note over LB: HAProxy handles SSL Handshake/Decryption
+    
+    LB->>FW_App: 3. Forwards decrypted HTTP request (port 80)
+    Note over FW_App: Firewall permits HTTP only from LB IP
+    FW_App->>Web: 4. Forwards packet to Nginx
+    
+    Web->>DB: 5. Processes dynamic logic & database queries
+    DB-->>Web: 6. Returns SQL results
+    Web-->>LB: 7. Sends decrypted HTTP Response
+    Note over LB: HAProxy encrypts response using SSL Certificate
+    LB-->>User: 8. Delivers encrypted HTTPS Response (port 443)
+```
+
+## Infrastructure Specifics
+
+### 1. Why Every Additional Element is Added
+*   **3 Firewalls**: Installed on every individual server (Load Balancer, Server 2, Server 3) to isolate and shield the network by defining strict IP and port filtering rules, preventing unauthorized external access.
+*   **1 SSL Certificate**: Installed on the load balancer to establish trust, enable the secure SSL/TLS protocol, and encrypt communications between the user's browser and the web infrastructure.
+*   **3 Monitoring Clients**: Running as local background daemons (e.g. Sumo Logic collector, Datadog agent, or Prometheus node exporter) on all three servers to capture system resources, server metrics, and access logs, providing comprehensive system observability.
+
+### 2. Specific Component Roles & Mechanics
+*   **What are Firewalls for**: A firewall is a network security system that monitors and filters incoming and outgoing network traffic based on predefined security rules. It blocks malicious access, shields vulnerable backend services (like database and SSH ports), and ensures only trusted traffic (such as HTTP/HTTPS) is permitted.
+*   **Why Traffic is Served over HTTPS**: Serving traffic over HTTPS (HTTP Secure) guarantees **Encryption** (preventing sniffing/eavesdropping), **Data Integrity** (preventing packet tampering or man-in-the-middle modifications), and **Authentication** (assuring the client they are connecting to the legitimate `foobar.com` server).
+*   **What Monitoring is Used for**: Monitoring provides real-time visibility into the infrastructure's health and performance. It enables:
+    *   **Alerting**: Notifying engineers when services crash or resource thresholds (CPU/RAM/Disk) are exceeded.
+    *   **Troubleshooting**: Diagnosing memory leaks, network latencies, or database slow-queries.
+    *   **Capacity Planning**: Tracking historical trends to predict when to scale.
+*   **How the Monitoring Tool Collects Data**: Monitoring clients (collectors) collect data using two main models:
+    *   **System Metric Scanning**: Accessing kernel metrics `/proc` to measure CPU, RAM, Disk, and network interface I/O.
+    *   **Log Ingestion**: Tailing and parsing log files (e.g., `/var/log/nginx/access.log`, `/var/log/syslog`) in real-time.
+    *   *Mechanism*: The collector packages this data and **Pushes** (via HTTPS) to a SaaS telemetry platform (e.g., Sumo Logic / Datadog) or exposes a metrics endpoint for a centralized server to **Pull** (e.g., Prometheus).
+
+### 3. How to Monitor Web Server QPS (Queries Per Second)
+To monitor Nginx QPS, we configure the following workflow:
+1.  **Metric Exporter**: Install `prometheus-nginx-exporter` or configure the Nginx local status module (`stub_status`).
+2.  **Telemetry Scrape**: The monitoring agent queries the status module (which keeps a live count of `handled requests`) at regular intervals (e.g., every 1 second).
+3.  **QPS Calculation**: Calculate QPS by computing the rate of change of total handled requests over a time window:
+    $$\text{QPS} = \frac{\Delta \text{Total Requests}}{\Delta \text{Time (seconds)}}$$
+4.  **Visualization**: Send the computed rate to the SaaS dashboard to display a real-time graph of request throughput.
+
+---
+
+## Infrastructure Issues & Vulnerabilities
+
+*   **SSL Termination at the Load Balancer Level**:
+    *   *Issue*: HAProxy decrypts the HTTPS traffic and forwards it to the backend web servers as plain, unencrypted HTTP (port 80) over the internal network.
+    *   *Risk*: If an attacker compromises the private subnet or executes a packet-sniffing attack (e.g., ARP spoofing) within the internal network, they can read all sensitive user traffic (passwords, cookies) in cleartext. To secure this, we need **end-to-end encryption** (re-encrypting traffic between the load balancer and backends).
+*   **Single MySQL Server Accepting Writes**:
+    *   *Issue*: Only the Primary MySQL database accepts write operations (INSERT, UPDATE, DELETE).
+    *   *Risk*: If Server 2 fails or its database crashes, the application can no longer perform writes. The website becomes read-only (e.g. users cannot register, change passwords, or write posts), and there is no automated master election to promote the Replica.
+*   **Servers with all the same components (co-location)**:
+    *   *Issue*: Running the Web Server (Nginx), Application Server, and Database (MySQL) on the exact same virtual/physical server.
+    *   *Risks*:
+        *   **Resource Contention**: Heavy database queries will consume CPU/RAM, starving Nginx and the Application server, causing sluggish page loads or Out-of-Memory (OOM) service crashes.
+        *   **Security Risk**: If an attacker exploits a remote code execution vulnerability in the application server, they instantly gain direct access to the database files and codebase residing on the same disk.
+        *   **Scaling Inefficiencies**: You cannot scale components independently. If you need to scale only the database cluster, you are forced to deploy complete, redundant web/app stacks, which is highly inefficient.
